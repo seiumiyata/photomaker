@@ -1,0 +1,307 @@
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Camera, Upload, Download, Move, Check, X, Sliders } from 'lucide-react';
+
+const App = () => {
+  const [baseImage, setBaseImage] = useState(null);
+  const [capturedImage, setCapturedImage] = useState(null);
+  const [processedImage, setProcessedImage] = useState(null);
+  const [overlayConfig, setOverlayConfig] = useState({ x: 10, y: 10, width: 30, height: 30 });
+  const [threshold, setThreshold] = useState(200);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  
+  const containerRef = useRef(null);
+  const canvasRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const baseInputRef = useRef(null);
+
+  // ホワイト透過処理
+  const processWhiteTransparency = useCallback((imgSrc, tolerance) => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imageData.data;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          
+          // 白に近い色を透明にする (RGBがすべて閾値以上)
+          if (r > tolerance && g > tolerance && b > tolerance) {
+            data[i + 3] = 0; // Alpha
+          }
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+        resolve(canvas.toDataURL());
+      };
+      img.src = imgSrc;
+    });
+  }, []);
+
+  // 画像アップロード処理
+  const handleImageUpload = (e, type) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      if (type === 'base') {
+        setBaseImage(event.target.result);
+      } else {
+        setCapturedImage(event.target.result);
+        const processed = await processWhiteTransparency(event.target.result, threshold);
+        setProcessedImage(processed);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // 閾値変更時の再処理
+  useEffect(() => {
+    if (capturedImage) {
+      processWhiteTransparency(capturedImage, threshold).then(setProcessedImage);
+    }
+  }, [threshold, capturedImage, processWhiteTransparency]);
+
+  // ドラッグ操作
+  const handleMouseDown = (e) => {
+    if (!baseImage) return;
+    setIsDragging(true);
+    const rect = containerRef.current.getBoundingClientRect();
+    setDragStart({
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top
+    });
+  };
+
+  const handleMouseMove = (e) => {
+    if (!isDragging || !baseImage) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const currentX = e.clientX - rect.left;
+    const currentY = e.clientY - rect.top;
+
+    const deltaX = ((currentX - dragStart.x) / rect.width) * 100;
+    const deltaY = ((currentY - dragStart.y) / rect.height) * 100;
+
+    setOverlayConfig(prev => ({
+      ...prev,
+      x: Math.min(Math.max(0, prev.x + deltaX), 100 - prev.width),
+      y: Math.min(Math.max(0, prev.y + deltaY), 100 - prev.height)
+    }));
+    
+    setDragStart({ x: currentX, y: currentY });
+  };
+
+  const handleMouseUp = () => setIsDragging(false);
+
+  // 合成画像のダウンロード
+  const downloadResult = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const baseImg = new Image();
+    
+    baseImg.onload = () => {
+      canvas.width = baseImg.width;
+      canvas.height = baseImg.height;
+      ctx.drawImage(baseImg, 0, 0);
+
+      if (processedImage) {
+        const overlayImg = new Image();
+        overlayImg.onload = () => {
+          const ox = (overlayConfig.x / 100) * canvas.width;
+          const oy = (overlayConfig.y / 100) * canvas.height;
+          const ow = (overlayConfig.width / 100) * canvas.width;
+          const oh = (overlayConfig.height / 100) * canvas.height;
+          ctx.drawImage(overlayImg, ox, oy, ow, oh);
+          
+          const link = document.createElement('a');
+          link.download = 'composite-image.png';
+          link.href = canvas.toDataURL();
+          link.click();
+        };
+        overlayImg.src = processedImage;
+      }
+    };
+    baseImg.src = baseImage;
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-900 text-slate-100 p-4 md:p-8 flex flex-col items-center">
+      <header className="max-w-4xl w-full mb-8 text-center">
+        <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-400 to-emerald-400 bg-clip-text text-transparent">
+          White-Alpha Image Overlayer
+        </h1>
+        <p className="text-slate-400 mt-2">ベース画像を選び、白い背景を透明化した写真を重ねます</p>
+      </header>
+
+      <main className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-4 gap-8">
+        {/* コントロールパネル */}
+        <div className="lg:col-span-1 space-y-6">
+          <section className="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-xl">
+            <h2 className="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+              <Upload size={16} /> Step 1: ベース画像
+            </h2>
+            <button 
+              onClick={() => baseInputRef.current.click()}
+              className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-500 rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
+            >
+              画像を選択
+            </button>
+            <input 
+              type="file" 
+              ref={baseInputRef} 
+              className="hidden" 
+              accept="image/*" 
+              onChange={(e) => handleImageUpload(e, 'base')} 
+            />
+          </section>
+
+          <section className="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-xl">
+            <h2 className="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+              <Camera size={16} /> Step 2: 上書き画像
+            </h2>
+            <button 
+              onClick={() => fileInputRef.current.click()}
+              disabled={!baseImage}
+              className={`w-full py-3 px-4 rounded-lg font-medium transition-colors flex items-center justify-center gap-2 ${
+                baseImage ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-slate-700 cursor-not-allowed text-slate-500'
+              }`}
+            >
+              カメラ/ファイル
+            </button>
+            <input 
+              type="file" 
+              ref={fileInputRef} 
+              className="hidden" 
+              accept="image/*" 
+              capture="environment"
+              onChange={(e) => handleImageUpload(e, 'overlay')} 
+            />
+          </section>
+
+          {processedImage && (
+            <section className="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-xl space-y-4">
+              <h2 className="text-sm font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-2">
+                <Sliders size={16} /> 透明度の調整
+              </h2>
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <span>白さの判定しきい値</span>
+                  <span>{threshold}</span>
+                </div>
+                <input 
+                  type="range" 
+                  min="50" 
+                  max="255" 
+                  value={threshold} 
+                  onChange={(e) => setThreshold(parseInt(e.target.value))}
+                  className="w-full accent-emerald-500"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <span>配置サイズ</span>
+                  <span>{overlayConfig.width}%</span>
+                </div>
+                <input 
+                  type="range" 
+                  min="5" 
+                  max="100" 
+                  value={overlayConfig.width} 
+                  onChange={(e) => setOverlayConfig(p => ({...p, width: parseInt(e.target.value), height: parseInt(e.target.value)}))}
+                  className="w-full accent-blue-500"
+                />
+              </div>
+              <button 
+                onClick={downloadResult}
+                className="w-full py-3 px-4 bg-slate-100 text-slate-900 hover:bg-white rounded-lg font-bold transition-colors flex items-center justify-center gap-2"
+              >
+                <Download size={18} /> 合成画像を保存
+              </button>
+            </section>
+          )}
+        </div>
+
+        {/* プレビューエリア */}
+        <div className="lg:col-span-3 flex flex-col items-center">
+          <div 
+            ref={containerRef}
+            className="relative w-full aspect-video bg-slate-800 rounded-2xl overflow-hidden border-2 border-dashed border-slate-700 flex items-center justify-center shadow-2xl"
+            onMouseMove={handleMouseMove}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={handleMouseUp}
+            style={{ maxHeight: '70vh' }}
+          >
+            {!baseImage ? (
+              <div className="text-center p-8">
+                <Upload size={48} className="mx-auto mb-4 text-slate-600" />
+                <p className="text-slate-500">最初にベース画像をアップロードしてください</p>
+              </div>
+            ) : (
+              <>
+                <img 
+                  src={baseImage} 
+                  alt="Base" 
+                  className="w-full h-full object-contain pointer-events-none shadow-inner"
+                />
+                
+                {/* 撮影画像オーバーレイ */}
+                <div 
+                  className={`absolute border-2 ${isDragging ? 'border-emerald-400' : 'border-blue-400'} cursor-move group transition-shadow hover:shadow-[0_0_15px_rgba(59,130,246,0.5)]`}
+                  style={{
+                    left: `${overlayConfig.x}%`,
+                    top: `${overlayConfig.y}%`,
+                    width: `${overlayConfig.width}%`,
+                    height: `${overlayConfig.height}%`,
+                    touchAction: 'none'
+                  }}
+                  onMouseDown={handleMouseDown}
+                >
+                  {processedImage ? (
+                    <img 
+                      src={processedImage} 
+                      alt="Overlay" 
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-blue-500/20 backdrop-blur-sm flex items-center justify-center border border-blue-400/50">
+                      <Move className="text-blue-400 animate-pulse" />
+                    </div>
+                  )}
+                  <div className="absolute -top-3 -left-3 bg-blue-500 text-white p-1 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
+                    <Move size={12} />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+          
+          {baseImage && (
+            <div className="mt-4 text-sm text-slate-500 flex items-center gap-4">
+              <span className="flex items-center gap-1"><div className="w-3 h-3 bg-blue-400 rounded-full"></div> 枠をドラッグして位置を調整</span>
+              <span className="flex items-center gap-1"><div className="w-3 h-3 bg-emerald-400 rounded-full"></div> 撮影後にスライダーで透過具合を調整</span>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* 非表示のキャンバス（保存用） */}
+      <canvas ref={canvasRef} className="hidden" />
+      
+      <footer className="mt-auto py-8 text-slate-600 text-sm">
+        Built for Dynamic Image Compositing
+      </footer>
+    </div>
+  );
+};
+
+export default App;
